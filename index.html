@@ -788,9 +788,60 @@ const CS2Cloud=(()=>{
       _lastSync=Date.now();
       return merged;
     },
+    _mergeSaves(loc,cld){
+      if(!cld||typeof cld!=="object")return loc;
+      const cldNewer=(Number(cld.savedAt)||0)>(Number(loc.savedAt)||0);
+      const base=JSON.parse(JSON.stringify(cldNewer?cld:loc));
+      const other=cldNewer?loc:cld;
+      // Never allow cumulative stats to roll back!
+      if(base.stats&&other.stats){
+        for(const k of ["kills","deaths","headshots","roundsWon","matchesWon","bombsPlanted","bombsDefused"]){
+          base.stats[k]=Math.max(Number(base.stats[k])||0,Number(other.stats[k])||0);
+        }
+      }
+      if(base.rank&&other.rank){
+        for(const k of ["level","premierPeakRating","compWins","premierActiveWins","premierCalibWins"]){
+          base.rank[k]=Math.max(Number(base.rank[k])||0,Number(other.rank[k])||0);
+        }
+        base.rank.coins=Math.max(Number(base.rank.coins)||0,Number(other.rank.coins)||0);
+      }
+      // Union owned skins & gloves so nothing unlocked is ever lost!
+      if(Array.isArray(base.ownedSkins)&&Array.isArray(other.ownedSkins)){
+        base.ownedSkins=Array.from(new Set([...base.ownedSkins,...other.ownedSkins]));
+      }
+      if(Array.isArray(base.ownedGloves)&&Array.isArray(other.ownedGloves)){
+        base.ownedGloves=Array.from(new Set([...base.ownedGloves,...other.ownedGloves]));
+      }
+      base.savedAt=Date.now();
+      return base;
+    },
+    async pullAndMerge(localSave){
+      if(!session||!localSave)return localSave;
+      try{
+        const acc=await rtdb(`accounts/${session.key}`);
+        if(acc&&acc.save){
+          const merged=this._mergeSaves(localSave,acc.save);
+          this._pulledOnce=!0;
+          await rtdb(`accounts/${session.key}/save`,"PUT",merged);
+          await rtdb(`accounts/${session.key}/updatedAt`,"PUT",Date.now());
+          await rtdb(`leaderboard/${session.key}`,"PUT",buildLbRow(session.key,merged));
+          _lastSync=Date.now();
+          return merged;
+        }
+        this._pulledOnce=!0;
+        return localSave;
+      }catch(e){return localSave;}
+    },
     async pushSave(save){
       if(!session||!save)return!1;
       try{
+        if(!this._pulledOnce){
+          const merged=await this.pullAndMerge(save);
+          Object.assign(save,merged);
+          try{window.localStorage.setItem(SAVE_KEY,JSON.stringify(save));}catch(e){}
+          return!0;
+        }
+        save.savedAt=Date.now();
         await rtdb(`accounts/${session.key}/save`,"PUT",save);
         await rtdb(`accounts/${session.key}/updatedAt`,"PUT",Date.now());
         await rtdb(`leaderboard/${session.key}`,"PUT",buildLbRow(session.key,save));
@@ -6623,7 +6674,7 @@ e("fb-btn-logout")&&e("fb-btn-logout").addEventListener("click",()=>{
   openAccountModal("🔒 Você saiu da conta. Faça login ou crie outra conta para continuar jogando.");
 });
 updateCloudHeaderUI();
-if(CS2Cloud.user){CS2Cloud.pushSave(t).catch(()=>{});}else{openAccountModal("🔒 Entre ou crie sua conta para jogar e participar do Ranking Global.");}
+if(CS2Cloud.user){CS2Cloud.pullAndMerge(t).then(m=>{if(m){Object.assign(t,m);a.save=t;try{window.localStorage.setItem(SAVE_KEY,JSON.stringify(t));}catch(er){}syncProfileVisuals();renderRanksUI();if(e("cs2-coins-val"))e("cs2-coins-val").textContent="$"+(t.rank&&t.rank.coins||0).toLocaleString("pt-BR");}}).catch(()=>{});}else{openAccountModal("🔒 Entre ou crie sua conta para jogar e participar do Ranking Global.");}
 
 // === COLORED CLAN TAG (10 CHARS) + AVATAR UPLOAD + FRIENDS & ROOM INVITES ===
 function syncProfileVisuals(){
